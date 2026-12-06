@@ -680,7 +680,6 @@ dev = [
     { name = "a2a-sdk", extras = ["http-server", "sqlite"], specifier = "==1.3.0" },
     { name = "anthropic", specifier = "==2.6.0" },
     { name = "basedpyright", specifier = "==1.40.2" },
-    { name = "cassetter", extras = ["httpx"], specifier = "==0.17.0" },
     { name = "claude-agent-sdk", specifier = "==0.2.178" },
     { name = "codex-auth-helper", extras = ["websocket"], specifier = "==2.14.2" },
     { name = "coverage", specifier = "==7.17.2" },
