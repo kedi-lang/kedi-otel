@@ -14,9 +14,10 @@ uv sync --project kedi-otel --locked
 
 This installs the checked-out Kedi runtime and instrumentor into
 `kedi-otel/.venv`. Run the application in that environment. Add `--extra httpx`
-when using HTTPX instrumentation. To install into an existing compatible
+when using HTTPX instrumentation, `--extra langchain` for LangChain, and
+`--extra otlp` to export to an OTLP endpoint. To install into an existing compatible
 environment instead, use `python -m pip install -e ./kedi-otel` from the Kedi
-repository root. Kedi `>=0.1.1,<0.2` must already be available in that environment
+repository root. Kedi `>=0.2.1,<0.3` must already be available in that environment
 or from the package index.
 
 ## Usage
@@ -30,6 +31,19 @@ KediInstrumentor().instrument()
 Configure the application's tracer and meter providers with
 `service.name=kedi`. Kedi does not replace the application's SDK, sampler,
 resource, exporter, or Logfire configuration.
+
+### One call per axis
+
+```python
+from opentelemetry.instrumentation.kedi import instrument_all
+
+instrument_all()  # or instrument_kedi(), instrument_pydantic_ai(), instrument_langchain()
+```
+
+Each call adds its axis (Kedi's runtime, Pydantic AI, LangChain) to those already on, in any
+order. Every model request is recorded once. Spans go to the global tracer provider (Logfire's or
+the application's). Without one, they go to `OTEL_EXPORTER_OTLP_ENDPOINT` through the `otlp`
+extra. `capture_content` (default `False`) applies to every axis.
 
 ## Configuration
 
@@ -51,6 +65,7 @@ KediInstrumentor().instrument(
     capture_exception_stacktraces=False,
     max_metric_instruments=128,
     instrument_pydantic_ai=True,
+    instrument_langchain=False,
     instrument_httpx=False,
     tracer_provider=tracer_provider,
     meter_provider=meter_provider,
