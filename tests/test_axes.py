@@ -139,7 +139,7 @@ def test_instrument_all_records_every_request_once(adapter_kind: str, mode: str)
 
 
 def test_a_repeated_call_changes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    instrument_all()
+    instrument_kedi()
     calls: list[dict[str, Any]] = []
     original = KediInstrumentor.instrument
 
@@ -148,31 +148,162 @@ def test_a_repeated_call_changes_nothing(monkeypatch: pytest.MonkeyPatch) -> Non
         return original(self, **kwargs)
 
     monkeypatch.setattr(KediInstrumentor, "instrument", counting)
-    processors = list(trace.get_tracer_provider()._active_span_processor._span_processors)  # type: ignore[attr-defined]
-    instrument_all()
     instrument_kedi()
     assert calls == []
-    assert list(trace.get_tracer_provider()._active_span_processor._span_processors) == processors  # type: ignore[attr-defined]
-    # A new axis, or a new content setting, reinstalls once with everything requested so far.
-    axes._axes = frozenset({"kedi"})
-    axes._applied = None
+    # A new axis reinstalls once, with everything requested so far.
     instrument_langchain()
-    assert len(calls) == 1 and calls[0]["runtime_detail"] == "lifecycle"
-    assert calls[0]["instrument_langchain"] is True
+    assert len(calls) == 1
+    assert calls[0]["runtime_detail"] == "lifecycle" and calls[0]["instrument_langchain"] is True
+    instrument_all()
+    instrument_kedi()
+    instrument_langchain()
+    assert len(calls) == 2  # instrument_all added Pydantic AI; the rest changed nothing
+
+
+def test_content_capture_once_on_stays_on() -> None:
+    instrument_all(True)
+    instrument_kedi()
+    assert axes._applied is not None and axes._applied["capture_content"] is True
+
+
+def test_reinstalling_stacks_no_langchain_wrappers() -> None:
+    def spans_per_run() -> int:
+        _EXPORTER.clear()
+        _run("langchain", "agent")
+        return len(_EXPORTER.get_finished_spans())
+
+    instrument_all()
+    once = spans_per_run()
+    KediInstrumentor().uninstrument()
+    instrument_langchain()
+    instrument_kedi()
+    instrument_pydantic_ai()
+    instrument_all(True)  # four installations of LangChain's instrumentation
+    assert spans_per_run() == once
+    KediInstrumentor().uninstrument()
+    assert spans_per_run() == 0
+
+
+def test_options_of_its_own_are_not_overridden() -> None:
+    KediInstrumentor().instrument(runtime_detail="detailed")
+    with pytest.raises(RuntimeError, match="options of its own"):
+        instrument_all()
+
+
+def _recorded_text() -> list[str]:
+    """Every attribute value, on spans and on their events."""
+
+    return [
+        str(value)
+        for span in _EXPORTER.get_finished_spans()
+        for attributes in (span.attributes, *(event.attributes for event in span.events))
+        for value in (attributes or {}).values()
+    ]
 
 
 @pytest.mark.parametrize("capture_content", [False, True])
 def test_content_follows_the_setting_on_every_axis(capture_content: bool) -> None:
     instrument_all(capture_content)
-    _run("langchain", "direct")
-    _run("pydantic", "agent")
-    values = [
-        str(value)
-        for span in _EXPORTER.get_finished_spans()
-        for value in (span.attributes or {}).values()
-    ]
-    recorded = any("Say hello" in value or "Fill" in value for value in values)
-    assert recorded is capture_content
+    for adapter_kind in ("langchain", "pydantic"):
+        for mode in ("direct", "agent"):
+            _EXPORTER.clear()
+            _run(adapter_kind, mode)
+            prompt = "Say hello" if adapter_kind == "langchain" else "Fill"
+            recorded = any(prompt in value for value in _recorded_text())
+            # Text lives on Pydantic AI's and LangChain's spans. Kedi's own spans, such as a
+            # Pydantic AI direct request's, record sizes and usage only.
+            native = adapter_kind == "langchain" or mode == "agent"
+            assert recorded is (capture_content and native), (adapter_kind, mode)
+
+
+_USAGE = {"input_tokens": 11, "output_tokens": 3, "total_tokens": 14}
+
+
+def _streaming_langchain() -> Any:
+    from langchain_core.language_models import BaseChatModel
+    from langchain_core.messages import AIMessage, AIMessageChunk
+    from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
+
+    from kedi.agent_adapter.adapters import LangChainAdapter
+
+    pieces = ["Once ", "upon ", "a ", "time."]
+
+    class Story(BaseChatModel):
+        @property
+        def _llm_type(self) -> str:
+            return "story"
+
+        def bind_tools(self, tools: Any, **kwargs: Any) -> Any:
+            return self.bind(**{key: value for key, value in kwargs.items() if key == "stream"})
+
+        def _generate(self, messages: Any, stop: Any = None, run_manager: Any = None, **kw: Any):
+            message = AIMessage(content="".join(pieces), usage_metadata=_USAGE)  # type: ignore[arg-type]
+            return ChatResult(generations=[ChatGeneration(message=message)])
+
+        async def _astream(self, messages: Any, stop: Any = None, run_manager: Any = None, **kw):
+            for index, piece in enumerate(pieces):
+                usage = _USAGE if index == len(pieces) - 1 else None
+                chunk = ChatGenerationChunk(
+                    message=AIMessageChunk(content=piece, usage_metadata=usage)  # type: ignore[arg-type]
+                )
+                if run_manager is not None:
+                    await run_manager.on_llm_new_token(piece, chunk=chunk)
+                yield chunk
+
+    return LangChainAdapter(Story())
+
+
+def _typed_langchain() -> Any:
+    from langchain_core.language_models import BaseChatModel
+    from langchain_core.messages import AIMessage
+    from langchain_core.outputs import ChatGeneration, ChatResult
+
+    from kedi.agent_adapter.adapters import LangChainAdapter
+
+    class Counter(BaseChatModel):
+        @property
+        def _llm_type(self) -> str:
+            return "counter"
+
+        def bind_tools(self, tools: Any, **kwargs: Any) -> Any:
+            return self.bind(**{key: value for key, value in kwargs.items() if key == "stream"})
+
+        def _generate(self, messages: Any, stop: Any = None, run_manager: Any = None, **kw: Any):
+            call = {"name": "final_result", "args": {"count": 3}, "id": "c1"}
+            message = AIMessage(content="", tool_calls=[call], usage_metadata=_USAGE)  # type: ignore[arg-type]
+            return ChatResult(generations=[ChatGeneration(message=message)])
+
+    return LangChainAdapter(Counter())
+
+
+STREAM_SOURCE = (
+    "[story: Stream[str]] << Write a story.\n> loop [piece]: `story`:\n    `pieces.append(piece)`\n"
+    "= <story>\n"
+)
+
+
+@pytest.mark.parametrize("mode", ["direct", "agent"])
+def test_a_langchain_text_stream_is_recorded_once(mode: str) -> None:
+    from kedi.lang import compile_program, parse_program
+
+    instrument_all()
+    pieces: list[str] = []
+    selected = {"adapter" if mode == "direct" else "agent": _streaming_langchain()}
+    program = compile_program(
+        parse_program(STREAM_SOURCE), runtime_globals={"pieces": pieces}, **selected
+    )
+    assert program.run_main() == "Once upon a time."
+    assert pieces == ["Once ", "upon ", "a ", "time."]
+    assert len(_model_spans()) == 1, _model_spans()
+
+
+def test_a_typed_langchain_answer_is_recorded_once() -> None:
+    from kedi.lang import compile_program, parse_program
+
+    instrument_all()
+    source = ">> Count them: [count: int].\n= `count`\n"
+    assert compile_program(parse_program(source), adapter=_typed_langchain()).run_main() == 3
+    assert len(_model_spans()) == 1, _model_spans()
 
 
 def test_without_a_provider_or_an_endpoint_it_fails_with_what_to_do(

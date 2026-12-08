@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass, replace
 from importlib.metadata import PackageNotFoundError, version
 from threading import RLock
@@ -16,6 +15,11 @@ from kedi.telemetry import (
     restore_backend_if_current,
 )
 
+from ._langchain import (
+    LangChainInstrumentationSession,
+    install_langchain_instrumentation,
+    restore_langchain_instrumentation,
+)
 from ._pydantic import (
     PydanticInstrumentationSession,
     install_pydantic_instrumentation,
@@ -28,7 +32,6 @@ _PYDANTIC_NATIVE_OPERATIONS = frozenset({"run_agent", "chat", "call_tool"})
 # OpenLLMetry's LangChain callbacks see each model request, in an agent run and in a direct
 # call alike; Kedi's agent and tool spans stay Kedi's.
 _LANGCHAIN_NATIVE_OPERATIONS = frozenset({"chat", "direct_chat"})
-_TRACE_CONTENT_VARIABLE = "TRACELOOP_TRACE_CONTENT"
 _CONFIGURATION_KEYS = frozenset(
     {
         "agent_enabled",
@@ -65,13 +68,7 @@ class _InstrumentationSession:
     previous_backend: TelemetryBackend
     pydantic: PydanticInstrumentationSession | None = None
     httpx: Any = None  # HTTPXClientInstrumentor, only when this session installed it
-    langchain: _LangChainSession | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class _LangChainSession:
-    instrumentor: Any  # OpenLLMetry's LangchainInstrumentor
-    previous_trace_content: str | None
+    langchain: LangChainInstrumentationSession | None = None
 
 
 class KediInstrumentationCleanupError(RuntimeError):
@@ -145,7 +142,7 @@ class KediInstrumentor(BaseInstrumentor):
             if instrument_langchain and config.agent_enabled:
                 session = replace(
                     session,
-                    langchain=_install_langchain_instrumentation(
+                    langchain=install_langchain_instrumentation(
                         capture_content=config.capture_content,
                         tracer_provider=tracer_provider,
                         meter_provider=meter_provider,
@@ -196,7 +193,7 @@ def _cleanup_session(
             failures.append(exc)
     if session.langchain is not None:
         try:
-            _restore_langchain_instrumentation(session.langchain)
+            restore_langchain_instrumentation(session.langchain)
         except BaseException as exc:
             failures.append(exc)
     try:
@@ -291,58 +288,6 @@ def _ensure_httpx_instrumented(
         meter_provider=meter_provider,
     )
     return instrumentor
-
-
-def _install_langchain_instrumentation(
-    *,
-    capture_content: bool,
-    tracer_provider: TracerProvider | None,
-    meter_provider: MeterProvider | None,
-) -> _LangChainSession:
-    """Instrument LangChain with OpenLLMetry. Its model spans stand for Kedi's ``chat`` spans,
-    so they follow ``capture_content`` (OpenLLMetry records prompts unless told not to)."""
-
-    try:
-        from opentelemetry.instrumentation.langchain import LangchainInstrumentor
-    except ImportError as exc:
-        raise ModuleNotFoundError(
-            "LangChain instrumentation requires opentelemetry-instrumentation-kedi[langchain]"
-        ) from exc
-    instrumentor = LangchainInstrumentor()
-    if instrumentor.is_instrumented_by_opentelemetry:
-        raise RuntimeError(
-            "LangChain is already instrumented; uninstrument it first, so that Kedi owns its "
-            "model spans and their content setting"
-        )
-    previous = os.environ.get(_TRACE_CONTENT_VARIABLE)
-    os.environ[_TRACE_CONTENT_VARIABLE] = "true" if capture_content else "false"
-    try:
-        instrumentor.instrument(tracer_provider=tracer_provider, meter_provider=meter_provider)
-    except BaseException:
-        _restore_trace_content(previous)
-        raise
-    return _LangChainSession(instrumentor=instrumentor, previous_trace_content=previous)
-
-
-def _restore_langchain_instrumentation(session: _LangChainSession) -> None:
-    try:
-        session.instrumentor.uninstrument()
-        # OpenLLMetry 0.63 unwraps the callback manager by a module path that misses the class,
-        # so its handler would still join every callback manager made afterwards.
-        from langchain_core.callbacks.base import BaseCallbackManager
-        from opentelemetry.instrumentation.utils import unwrap
-
-        if hasattr(BaseCallbackManager.__init__, "__wrapped__"):
-            unwrap(BaseCallbackManager, "__init__")
-    finally:
-        _restore_trace_content(session.previous_trace_content)
-
-
-def _restore_trace_content(previous: str | None) -> None:
-    if previous is None:
-        os.environ.pop(_TRACE_CONTENT_VARIABLE, None)
-    else:
-        os.environ[_TRACE_CONTENT_VARIABLE] = previous
 
 
 from .axes import (  # noqa: E402  (they use KediInstrumentor, defined above)

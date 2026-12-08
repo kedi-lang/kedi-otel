@@ -2,7 +2,8 @@
 
 Each call adds its axis to the ones already on and leaves one ``KediInstrumentor`` installed
 with all of them. The order of calls does not matter, a repeated call changes nothing, and every
-model request is recorded once. Spans go to the global tracer provider: Logfire's
+model request is recorded once. Content capture combines the same way: once a call turns it on,
+it stays on. Spans go to the global tracer provider: Logfire's
 (``logfire.configure()``) or one the program set up. Without one, ``OTEL_EXPORTER_OTLP_ENDPOINT``
 (or ``OTEL_EXPORTER_OTLP_TRACES_ENDPOINT``) gives an OTLP/HTTP exporter for traces and metrics.
 """
@@ -53,15 +54,22 @@ def _enable(axes: set[str], capture_content: bool) -> None:
         raise TypeError("capture_content must be a bool")
     with _lock:
         _ensure_providers()
+        instrumentor = KediInstrumentor()
+        if not instrumentor.is_instrumented_by_opentelemetry:
+            _axes, _applied = frozenset(), None  # nothing on yet, or uninstrumented since
+        elif _applied is None:
+            raise RuntimeError(
+                "KediInstrumentor is already installed with options of its own; uninstrument "
+                "it before calling the instrument_* functions"
+            )
         wanted = _axes | axes
         options: dict[str, Any] = {
             "runtime_detail": "lifecycle" if "kedi" in wanted else "off",
             "instrument_pydantic_ai": "pydantic_ai" in wanted,
             "instrument_langchain": "langchain" in wanted,
-            "capture_content": capture_content,
+            "capture_content": capture_content or bool(_applied and _applied["capture_content"]),
         }
-        instrumentor = KediInstrumentor()
-        if instrumentor.is_instrumented_by_opentelemetry:
+        if _applied is not None:
             if options == _applied:
                 return
             instrumentor.uninstrument()

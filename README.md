@@ -43,7 +43,9 @@ instrument_all()  # or instrument_kedi(), instrument_pydantic_ai(), instrument_l
 Each call adds its axis (Kedi's runtime, Pydantic AI, LangChain) to those already on, in any
 order. Every model request is recorded once. Spans go to the global tracer provider (Logfire's or
 the application's). Without one, they go to `OTEL_EXPORTER_OTLP_ENDPOINT` through the `otlp`
-extra. `capture_content` (default `False`) applies to every axis.
+extra. `capture_content` (default `False`) records prompts and answers on Pydantic AI's and
+LangChain's spans; once a call turns it on, it stays on. Kedi's own spans record sizes and usage,
+not text.
 
 ## Configuration
 
