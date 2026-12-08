@@ -38,7 +38,7 @@ otlp = [
 ]
 test = [
     "httpx>=0.28,<0.29",
-    "kedi[langchain]",
+    "kedi[langchain]>=0.2.1,<0.3",
     "opentelemetry-exporter-otlp-proto-http>=1.45.2,<1.46",
     "opentelemetry-instrumentation-langchain>=0.63.1,<0.64",
     "opentelemetry-sdk>=1.45.2,<1.46",
