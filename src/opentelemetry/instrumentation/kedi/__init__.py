@@ -27,7 +27,7 @@ from ._pydantic import (
 )
 from .backend import KediTelemetryConfig, OpenTelemetryBackend, RuntimeDetail
 
-_FALLBACK_VERSION = "0.1.4"
+_FALLBACK_VERSION = "0.1.5"
 _PYDANTIC_NATIVE_OPERATIONS = frozenset({"run_agent", "chat", "call_tool"})
 # OpenLLMetry's LangChain callbacks see each model request, in an agent run and in a direct
 # call alike; Kedi's agent and tool spans stay Kedi's.
