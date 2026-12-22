@@ -88,7 +88,7 @@ class KediInstrumentor(BaseInstrumentor):
     _pending_cleanup_error: KediInstrumentationCleanupError | None = None
 
     def instrumentation_dependencies(self) -> Collection[str]:
-        return ("kedi >= 0.2.1, < 0.3", "pydantic-ai-slim >= 2.81.0, < 2.82")
+        return ("kedi >= 0.2.1, < 0.3", "pydantic-ai-slim >= 2.83.0, < 2.84")
 
     def instrument(self, **kwargs: Any) -> Any:
         with self._lifecycle_lock:
